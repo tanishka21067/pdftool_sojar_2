@@ -1,0 +1,362 @@
+from flask import Flask, render_template, request
+from werkzeug.utils import secure_filename
+import os
+from docx import Document
+import PyPDF2
+import requests
+
+app = Flask(__name__)
+UPLOAD_FOLDER = 'uploads'
+os.makedirs(UPLOAD_FOLDER, exist_ok=True)
+app.config['UPLOAD_FOLDER'] = UPLOAD_FOLDER
+
+def extract_text_from_file(file):
+    ext = os.path.splitext(file.filename)[1].lower()
+    if ext == '.txt':
+        return file.read().decode('utf-8', errors='ignore')
+    elif ext == '.docx':
+        doc = Document(file)
+        return '\n'.join([p.text for p in doc.paragraphs])
+    elif ext == '.pdf':
+        reader = PyPDF2.PdfReader(file)
+        text = ''
+        for page in reader.pages:
+            text += page.extract_text() or ''
+        return text
+    return None
+
+def translate_text_to_english(text):
+    # Microsoft Translator API
+    subscription_key = os.environ.get('MS_TRANSLATOR_KEY')  # Set your key as an environment variable
+    endpoint = 'https://api.cognitive.microsofttranslator.com/translate?api-version=3.0'
+    params = '&to=en'
+    location = os.environ.get('MS_TRANSLATOR_REGION')  # Set your region as an environment variable
+    if not subscription_key or not location:
+        return 'Translation service not configured. Please set MS_TRANSLATOR_KEY and MS_TRANSLATOR_REGION.'
+    headers = {
+        'Ocp-Apim-Subscription-Key': subscription_key,
+        'Ocp-Apim-Subscription-Region': location,
+        'Content-type': 'application/json',
+    }
+    body = [{ 'text': text }]
+    try:
+        response = requests.post(endpoint + params, headers=headers, json=body)
+        response.raise_for_status()
+        result = response.json()
+        return result[0]['translations'][0]['text']
+    except Exception as e:
+        return f'Translation failed: {str(e)}'
+
+@app.route('/', methods=['GET', 'POST'])
+def compare_files():
+    file1_text = file2_text = ''
+    diff_result = []
+    error_message = None
+
+    if request.method == 'POST':
+        file1 = request.files.get('file1')
+        file2 = request.files.get('file2')
+        allowed_exts = ['.docx', '.pdf', '.txt']
+
+        if not file1 or not file2:
+            error_message = "Please upload both files for comparison."
+        elif not any(file1.filename.endswith(ext) for ext in allowed_exts) or not any(file2.filename.endswith(ext) for ext in allowed_exts):
+            error_message = "Only DOCX, PDF, or TXT files are supported."
+        else:
+            try:
+                file1_text = extract_text_from_file(file1)
+                file2_text = extract_text_from_file(file2)
+
+                lines1 = set(file1_text.splitlines())
+                lines2 = set(file2_text.splitlines())
+
+                added = lines2 - lines1
+                removed = lines1 - lines2
+                changed = lines1.intersection(lines2)
+
+                diff_result = (
+                    [f"🆕 {line}" for line in added if line.strip()] +
+                    [f"❌ {line}" for line in removed if line.strip()] +
+                    [f"🔁 {line}" for line in changed if line.strip()]
+                )
+
+            except Exception as e:
+                error_message = f"Error processing files: {str(e)}"
+
+    return render_template("pdftool.html", file1_text=file1_text, file2_text=file2_text, diff_result=diff_result, error_message=error_message)
+
+
+@app.route('/translate', methods=['POST'])
+def translate_file():
+    file = request.files.get('file')
+    error_message = None
+    translation_result = ''
+
+    if not file:
+        error_message = "Please upload a file."
+    else:
+        ext = os.path.splitext(file.filename)[1].lower()
+        if ext not in ['.docx', '.pdf', '.txt']:
+            error_message = "Please upload only DOCX, PDF, or TXT files."
+        else:
+            try:
+                text = extract_text_from_file(file)
+                translation_result = translate_text_to_english(text)
+            except Exception as e:
+                error_message = f"Error translating file: {str(e)}"
+
+    return render_template("pdftool.html", translation_result=translation_result, error_message=error_message)
+
+if __name__ == '__main__':
+    app.run(debug=True)
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+  <title>Pharmaceutical Document Comparator Tool</title>
+  <link rel="icon" href="https://cdn-icons-png.flaticon.com/512/2920/2920277.png" type="image/png">
+  <style>
+    body {
+        background: #f4f8fb;
+        font-family: 'Segoe UI', Arial, sans-serif;
+        color: #222;
+    }
+
+    h1, h2 {
+        color: #1976d2;
+        font-weight: 700;
+        margin-bottom: 1.5rem;
+        letter-spacing: 1px;
+    }
+
+    .container-pharma {
+        max-width: 1200px;
+        margin: 1px auto;
+        background: #fff;
+        border-radius: 18px;
+        box-shadow: 0 4px 24px rgba(25, 118, 210, 0.08);
+        padding: 32px 40px 40px 40px;
+    }
+
+    .flex-row {
+        display: flex;
+        gap: 24px;
+        margin-bottom: 24px;
+    }
+
+    .text-panel {
+        flex: 1;
+        background: #f7fbff;
+        border-radius: 12px;
+        border: 1px solid #e3eaf3;
+        padding: 18px 16px;
+        min-height: 350px;
+        font-size: 1rem;
+        box-shadow: 0 2px 8px rgba(25, 118, 210, 0.03);
+        overflow-y: auto;
+    }
+
+    .diff-panel {
+        flex: 1.2;
+        background: #f0f7fa;
+        border-radius: 12px;
+        border: 1.5px solid #b3d1ea;
+        padding: 18px 16px;
+        min-height: 350px;
+        font-size: 1rem;
+        box-shadow: 0 2px 8px rgba(25, 118, 210, 0.06);
+        overflow-y: auto;
+    }
+
+    label {
+        font-weight: 600;
+        color: #1976d2;
+        margin-bottom: 6px;
+        display: block;
+    }
+
+    input[type="file"] {
+        display: block;
+        margin-bottom: 10px;
+    }
+
+    .btn-pharma {
+        background: linear-gradient(90deg, #1976d2 60%, #43cea2 100%);
+        color: #fff;
+        border: none;
+        border-radius: 8px;
+        padding: 12px 32px;
+        font-size: 1.1rem;
+        font-weight: 600;
+        cursor: pointer;
+        margin: 0 auto;
+        display: block;
+        box-shadow: 0 2px 8px rgba(25, 118, 210, 0.08);
+        transition: background 0.2s;
+    }
+
+    .btn-pharma:hover {
+        background: linear-gradient(90deg, #1565c0 60%, #2bc4ad 100%);
+    }
+
+    .section-title {
+        font-size: 1.1rem;
+        color: #1565c0;
+        font-weight: 600;
+        margin-bottom: 8px;
+        margin-top: 18px;
+        letter-spacing: 0.5px;
+    }
+
+    .diff-added {
+        color: #388e3c;
+        background: #e8f5e9;
+        border-left: 4px solid #43cea2;
+        padding: 4px 8px;
+        border-radius: 6px;
+        margin-bottom: 6px;
+        display: block;
+    }
+
+    .diff-removed {
+        color: #c62828;
+        background: #ffebee;
+        border-left: 4px solid #ff5252;
+        padding: 4px 8px;
+        border-radius: 6px;
+        margin-bottom: 6px;
+        display: block;
+    }
+
+    .diff-changed {
+        color: #1976d2;
+        background: #e3f2fd;
+        border-left: 4px solid #1976d2;
+        padding: 4px 8px;
+        border-radius: 6px;
+        margin-bottom: 6px;
+        display: block;
+    }
+
+    .error-message {
+        color: #c62828;
+        font-weight: 600;
+        margin-bottom: 16px;
+        font-size: 1.1rem;
+    }
+
+    @media (max-width: 900px) {
+        .flex-row {
+            flex-direction: column;
+        }
+        .container-pharma {
+            padding: 18px 6px 24px 6px;
+        }
+    }
+  </style>
+</head>
+<body>
+  <div class="container-pharma">
+    <h1>Pharmaceutical Document Comparator Tool</h1>
+
+    {% if error_message %}
+      <div class="error-message">{{ error_message }}</div>
+    {% endif %}
+
+    <!-- File Comparison Form -->
+    <form method="POST" enctype="multipart/form-data" action="/compare">
+      <div class="flex-row">
+        <div class="text-panel">
+          <label for="file1">Document 1 (DOCX, PDF, TXT)</label>
+          <input type="file" name="file1" id="file1" accept=".docx,.pdf,.txt" required>
+          <pre>{{ file1_text }}</pre>
+        </div>
+        <div class="text-panel">
+          <label for="file2">Document 2 (DOCX, PDF, TXT)</label>
+          <input type="file" name="file2" id="file2" accept=".docx,.pdf,.txt" required>
+          <pre>{{ file2_text }}</pre>
+        </div>
+        <div class="diff-panel">
+          <span class="section-title">Comparison Result</span>
+          {% if diff_result %}
+            {% for diff in diff_result %}
+              {% if diff.startswith('🆕') %}
+                <span class="diff-added">{{ diff }}</span>
+              {% elif diff.startswith('❌') %}
+                <span class="diff-removed">{{ diff }}</span>
+              {% elif diff.startswith('🔁') %}
+                <span class="diff-changed">{{ diff }}</span>
+              {% else %}
+                <span>{{ diff }}</span>
+              {% endif %}
+            {% endfor %}
+          {% else %}
+            <span>No comparison yet.</span>
+          {% endif %}
+        </div>
+      </div>
+      <button type="submit" class="btn-pharma">Compare Files</button>
+    </form>
+  </div>
+
+  <!-- Translation Tool Section -->
+  <div style="margin-top: 40px; max-width: 1200px; margin-left: auto; margin-right: auto; background: #fff; border-radius: 18px; box-shadow: 0 4px 24px rgba(25, 118, 210, 0.08); padding: 24px;">
+    <h2>Translate Any File to English</h2>
+    <form action="/translate" method="post" enctype="multipart/form-data">
+      <label for="file"><b>Select a file (DOCX, PDF, TXT):</b></label>
+      <input type="file" name="file" id="file" required>
+      <button type="submit" class="btn-pharma" style="margin-top: 12px;">Translate</button>
+    </form>
+
+    {% if translation_result %}
+      <div style="background:#e3f2fd; padding:15px; border-radius:8px; margin-top: 20px;">
+        <h3>Translated Output:</h3>
+        <pre style="white-space: pre-wrap;">{{ translation_result }}</pre>
+      </div>
+    {% endif %}
+
+    {% if error_message %}
+      <div class="error-message">{{ error_message }}</div>
+    {% endif %}
+  </div>
+</body>
+</html>
+
+
